@@ -2335,6 +2335,28 @@ namespace BindingsGeneration
             args = EnsureOsFrameworksWeaklyLinked(
                 args, LinkArgs, weakFrameworks, outputBinaryPath, wrapperModuleName, sdkPath, swiftcTimeoutMs, commandRunner, logger);
 
+            // Experimental sidecar for a final executable link. Keep the dynamic image for
+            // the normal verification pass. Never bundle the source or dependency archives.
+            if (Environment.GetEnvironmentVariable("SWIFT_BINDINGS_STATIC_OBJECTS") is { Length: > 0 } directory)
+            {
+                var slice = Path.Combine(Path.GetFullPath(directory), targetTriple);
+                Directory.CreateDirectory(slice);
+                var archive = Path.Combine(slice, $"lib{wrapperModuleName}.a");
+                var temporary = archive + "." + Guid.NewGuid().ToString("N");
+                try
+                {
+                    var result = commandRunner.Run("xcrun", $"libtool -static -o \"{temporary}\" {fileArgs}", timeoutMs: swiftcTimeoutMs);
+                    if (result.Item1 != 0)
+                        throw new InvalidOperationException($"Static wrapper archive failed: {result.Item3}");
+                    File.Move(temporary, archive, overwrite: true);
+                    logger.LogInformation("Wrote wrapper objects to {Archive}", archive);
+                }
+                finally
+                {
+                    File.Delete(temporary);
+                }
+            }
+
             if (lowering is { Verifies: true })
             {
                 // A relink of a wrapper whose receipt is already written: the slice must have been
