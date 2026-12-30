@@ -22,6 +22,45 @@ namespace BindingsGeneration;
 /// </remarks>
 public static class AsyncStreamEmitter
 {
+    internal static void EmitInfrastructure(CSharpWriter csWriter, SwiftWriter swiftWriter,
+        string moduleName, string libraryPath, string typeKey, ModuleEmissionContext emissionContext)
+    {
+        // Each pull step is a Swift task registered in the shared cancellation registry, so a
+        // cancelled MoveNextAsync can cancel the next() it waits for (see
+        // AsyncStreamEmitter.EmitPullInfrastructureIfNeeded and SwiftPullAsyncStream). Emit the Swift
+        // registry and pull infrastructure once per module, and the C# SBW_CancelTask /
+        // SBW_UnregisterTask / SBW_StreamPullNext P/Invokes once per C# type — the cancellation pair
+        // shared and deduped with the async-method harness via the same ModuleEmissionContext, so a
+        // type carrying both a stream and an async method emits each exactly once. AsyncStream on
+        // generic parents is rejected upstream, so these emit inline (no helper-class hoisting) at
+        // `private` visibility, matching the non-generic AsyncHarnessEmitter path.
+        CancellationTaskEmitter.EmitIfNeeded(swiftWriter, moduleName, emissionContext);
+        AsyncStreamEmitter.EmitPullInfrastructureIfNeeded(swiftWriter, moduleName, emissionContext);
+
+        if (!CancellationTaskEmitter.HasCancelPInvokeForType(typeKey, emissionContext))
+        {
+            CancellationTaskEmitter.MarkCancelPInvokeEmittedForType(typeKey, emissionContext);
+            var cancelSymbolName = CancellationTaskEmitter.GetCancelSymbolName(moduleName);
+            var unregisterSymbolName = CancellationTaskEmitter.GetUnregisterSymbolName(moduleName);
+            csWriter.WriteLine();
+            csWriter.WriteLines($"""
+                [global::System.Runtime.InteropServices.LibraryImport("{libraryPath}", EntryPoint = "{cancelSymbolName}")]
+                private static partial void SBW_CancelTask(long taskId);
+
+                """);
+            csWriter.WriteLines($"""
+                [global::System.Runtime.InteropServices.LibraryImport("{libraryPath}", EntryPoint = "{unregisterSymbolName}")]
+                private static partial void SBW_UnregisterTask(long taskId);
+
+                """);
+        }
+        if (emissionContext.TryAddStreamPullPInvoke(typeKey))
+        {
+            csWriter.WriteLine();
+            AsyncStreamEmitter.EmitPullNextPInvokeDeclaration(csWriter, moduleName, libraryPath);
+        }
+    }
+
     /// <summary>The C# name of the per-type P/Invoke to the module's pull step wrapper.</summary>
     internal const string PullNextPInvokeName = "SBW_StreamPullNext";
 
@@ -58,17 +97,17 @@ public static class AsyncStreamEmitter
             private final class _SBWStreamPullOf<Source: _Concurrency.AsyncSequence>: _SBWStreamPull, @unchecked Swift.Sendable {
                 // Read lazily, inside the first step, so the read runs where the property's isolation
                 // allows and a stream nobody enumerates is never created.
-                private var source: (() async -> Source)?
+                private var source: (() async throws -> Source)?
                 private var iterator: Source.AsyncIterator?
 
-                init(_ source: @escaping () async -> Source) {
+                init(_ source: @escaping () async throws -> Source) {
                     self.source = source
                 }
 
                 override func next(_ deliver: (Swift.UnsafeRawPointer) -> Swift.Void) async throws -> Swift.Bool {
                     if let source = self.source {
                         self.source = nil
-                        iterator = await source().makeAsyncIterator()
+                        iterator = try await source().makeAsyncIterator()
                     }
                     guard iterator != nil else { return false }
                     do {
@@ -85,7 +124,7 @@ public static class AsyncStreamEmitter
                 }
             }
 
-            private func _sbwOpenStreamPull<Source: _Concurrency.AsyncSequence>(_ source: @escaping () async -> Source) -> Swift.UnsafeMutableRawPointer {
+            private func _sbwOpenStreamPull<Source: _Concurrency.AsyncSequence>(_ source: @escaping () async throws -> Source) -> Swift.UnsafeMutableRawPointer {
                 Swift.Unmanaged<_SBWStreamPull>.passRetained(_SBWStreamPullOf(source)).toOpaque()
             }
 
@@ -135,9 +174,15 @@ public static class AsyncStreamEmitter
         AsyncStreamHandler asyncStreamHandler,
         string callbackName)
     {
+        EmitElementCallback(csWriter, propertyDecl.SwiftTypeSpec, asyncStreamHandler, callbackName);
+    }
+
+    internal static void EmitElementCallback(CSharpWriter csWriter, TypeSpec streamType,
+        AsyncStreamHandler asyncStreamHandler, string callbackName)
+    {
         // The stored element type keeps SwiftArray<T> etc. so the element copy can read the Swift
         // payload; the public IAsyncEnumerable<T> reaches the boundary projection by covariance.
-        var elementType = asyncStreamHandler.GetCSharpInternalChannelElementType(propertyDecl.SwiftTypeSpec);
+        var elementType = asyncStreamHandler.GetCSharpInternalChannelElementType(streamType);
 
         csWriter.WriteLine("[global::System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(global::System.Runtime.CompilerServices.CallConvCdecl) })]");
         csWriter.WriteLine($"private static unsafe void {callbackName}_OnElement(void* elementPtr, long context)");

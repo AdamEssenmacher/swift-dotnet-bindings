@@ -22,11 +22,12 @@ public class BridgeDispatchTableTests
     [Fact]
     public void BridgeEmitters_PreserveDispatchPriorityAcrossTheFullTable()
     {
-        // The existential fallback claims the first route. Protocol-extension closures precede
+        // Stream returns consume their own existential before fallback. Protocol-extension closures precede
         // general closure bridges, async members of generic classes precede method-level async
         // generics, async generics precede sync generics, and optional closures are the last attempt.
         Assert.Equal(new[]
         {
+            typeof(StreamMethodBridgeAdapter),
             typeof(ExistentialBypassBridgeAdapter),
             typeof(MetatypeArrayBridgeAdapter),
             typeof(ArraySliceBridgeAdapter),

@@ -128,3 +128,33 @@ public final class PullStreamSource {
         ledger.stored()?.finish()
     }
 }
+
+public struct StreamInput {
+    public let value: Int32
+    public init(value: Int32) { self.value = value }
+}
+
+extension PullStreamSource {
+    public func values(_ inputs: [StreamInput]) throws -> AsyncThrowingStream<Int32, Error> {
+        if inputs.isEmpty { throw NSError(domain: "empty", code: 1) }
+        return AsyncThrowingStream { continuation in
+            for input in inputs {
+                if input.value < 0 {
+                    continuation.finish(throwing: NSError(domain: "negative", code: 2))
+                    return
+                }
+                continuation.yield(input.value)
+            }
+            continuation.finish()
+        }
+    }
+
+    public static func lengths(text: String, offset: Int32) -> AsyncStream<Int32> {
+        AsyncStream { continuation in
+            continuation.yield(Int32(text.utf8.count) + offset)
+            continuation.finish()
+        }
+    }
+
+    public func waiting() -> AsyncStream<Int32> { silent }
+}

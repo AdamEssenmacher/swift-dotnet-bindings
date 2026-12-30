@@ -150,7 +150,7 @@ public class AsyncStreamEmitterTests
         Assert.Contains("if !delivered { endCallback(context) }", swift);
         Assert.Contains("errorCallback(context, $0)", swift);
         // The property is read lazily, in the first step, and only one element is taken per step.
-        Assert.Contains("iterator = await source().makeAsyncIterator()", swift);
+        Assert.Contains("iterator = try await source().makeAsyncIterator()", swift);
         Assert.DoesNotContain("for await", swift);
         // The box is handed out retained; the managed side releases it.
         Assert.Contains("passRetained(", swift);

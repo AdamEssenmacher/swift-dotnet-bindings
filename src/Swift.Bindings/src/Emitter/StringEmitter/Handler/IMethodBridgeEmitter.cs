@@ -53,8 +53,8 @@ namespace BindingsGeneration
 
     /// <summary>
     /// Bridge adapter for existential bypass — handles methods with existential type arguments.
-    /// Must be first in the dispatch table: existential-blocked methods must be handled/skipped
-    /// before any other bridge sees them.
+    /// Runs after the stream adapter, which consumes the failure existential in Swift.
+    /// Other bridges must not see blocked existential arguments.
     /// </summary>
     internal sealed class ExistentialBypassBridgeAdapter : IMethodBridgeEmitter
     {

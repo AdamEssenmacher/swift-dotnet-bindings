@@ -16,6 +16,66 @@ public class PullAsyncStreamTests : TestBase
 {
     public PullAsyncStreamTests(TestResults results) : base(results) { }
 
+    public async Task TestStreamMethodsOpenPerEnumeration()
+    {
+        using var source = new PullStreamSource();
+        using var first = new StreamInput(17);
+        using var second = new StreamInput(28);
+        var sequence = source.Values([first, second]);
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var values = new List<int>();
+            await foreach (var item in sequence)
+                values.Add(item);
+            AssertEqual("17,28", string.Join(",", values), "each enumeration reads the full array");
+        }
+
+        var lengths = new List<int>();
+        await foreach (var length in PullStreamSource.Lengths("é", 3))
+            lengths.Add(length);
+        AssertEqual("5", string.Join(",", lengths), "UTF-8 length plus the integer argument");
+    }
+
+    public async Task TestStreamMethodFactoryAndIteratorErrors()
+    {
+        using var source = new PullStreamSource();
+        using var first = new StreamInput(17);
+        using var negative = new StreamInput(-1);
+        foreach (var input in new StreamInput[][] { [], [first, negative] })
+        {
+            var seen = 0;
+            var sequence = source.Values(input);
+            try
+            {
+                await foreach (var item in sequence)
+                    seen++;
+                throw new AssertionException("the producer did not report an error");
+            }
+            catch (global::Swift.Runtime.SwiftRuntimeException ex)
+            {
+                AssertTrue(ex.Message.Contains(input.Length == 0 ? "empty" : "negative"), "Swift error domain");
+                AssertEqual(input.Length == 0 ? 0 : 1, seen, "elements delivered before the error");
+            }
+        }
+    }
+
+    public async Task TestStreamMethodCancelsPendingRead()
+    {
+        using var source = new PullStreamSource();
+        using var cts = new CancellationTokenSource();
+        await using var iterator = source.GetWaiting().GetAsyncEnumerator(cts.Token);
+        var pending = iterator.MoveNextAsync().AsTask();
+        await WaitUntil(() => source.LiveStreams == 1, "method stream opened");
+        cts.Cancel();
+        try
+        {
+            await WithTimeout(pending, DefaultAsyncTimeout);
+            throw new AssertionException("expected cancellation");
+        }
+        catch (OperationCanceledException) { }
+        await WaitUntil(() => source.LiveStreams == 0, "method stream terminated");
+    }
+
     private static async Task WaitUntil(Func<bool> condition, string what)
     {
         for (int attempt = 0; attempt < 500 && !condition(); attempt++)

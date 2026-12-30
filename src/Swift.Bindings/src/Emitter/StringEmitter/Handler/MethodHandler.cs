@@ -1202,7 +1202,8 @@ namespace BindingsGeneration
         /// </summary>
         private static readonly IMethodBridgeEmitter[] _bridgeEmitters =
         [
-            new ExistentialBypassBridgeAdapter(),          // Must be first: existential-blocked methods
+            new StreamMethodBridgeAdapter(),              // The stream consumes its own Failure argument.
+            new ExistentialBypassBridgeAdapter(),
             new MetatypeArrayBridgeAdapter(),              // [any P.Type] → UnsafeRawPointer + Int
             new ArraySliceBridgeAdapter(),                 // ArraySlice normalization
             new GenericClosureBridgeAdapter(),             // Generic closures

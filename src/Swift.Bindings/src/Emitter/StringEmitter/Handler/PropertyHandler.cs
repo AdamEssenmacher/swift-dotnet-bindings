@@ -2097,40 +2097,7 @@ public class PropertyHandler : BaseHandler, IPropertyHandler
         // The containing type, for CS0542 collision detection
         var asyncContainingType = propertyDecl.ParentDecl as TypeDecl;
 
-        // Each pull step is a Swift task registered in the shared cancellation registry, so a
-        // cancelled MoveNextAsync can cancel the next() it waits for (see
-        // AsyncStreamEmitter.EmitPullInfrastructureIfNeeded and SwiftPullAsyncStream). Emit the Swift
-        // registry and pull infrastructure once per module, and the C# SBW_CancelTask /
-        // SBW_UnregisterTask / SBW_StreamPullNext P/Invokes once per C# type — the cancellation pair
-        // shared and deduped with the async-method harness via the same ModuleEmissionContext, so a
-        // type carrying both a stream and an async method emits each exactly once. AsyncStream on
-        // generic parents is rejected upstream, so these emit inline (no helper-class hoisting) at
-        // `private` visibility, matching the non-generic AsyncHarnessEmitter path.
-        CancellationTaskEmitter.EmitIfNeeded(swiftWriter, moduleName, emissionContext);
-        AsyncStreamEmitter.EmitPullInfrastructureIfNeeded(swiftWriter, moduleName, emissionContext);
-        var typeKey = (propertyDecl.ParentDecl as TypeDecl)?.SwiftTypeName.ModuleQualifiedName ?? moduleName;
-        if (!CancellationTaskEmitter.HasCancelPInvokeForType(typeKey, emissionContext))
-        {
-            CancellationTaskEmitter.MarkCancelPInvokeEmittedForType(typeKey, emissionContext);
-            var cancelSymbolName = CancellationTaskEmitter.GetCancelSymbolName(moduleName);
-            var unregisterSymbolName = CancellationTaskEmitter.GetUnregisterSymbolName(moduleName);
-            csWriter.WriteLine();
-            csWriter.WriteLines($"""
-                [global::System.Runtime.InteropServices.LibraryImport("{libraryPath}", EntryPoint = "{cancelSymbolName}")]
-                private static partial void SBW_CancelTask(long taskId);
-
-                """);
-            csWriter.WriteLines($"""
-                [global::System.Runtime.InteropServices.LibraryImport("{libraryPath}", EntryPoint = "{unregisterSymbolName}")]
-                private static partial void SBW_UnregisterTask(long taskId);
-
-                """);
-        }
-        if (emissionContext.TryAddStreamPullPInvoke(typeKey))
-        {
-            csWriter.WriteLine();
-            AsyncStreamEmitter.EmitPullNextPInvokeDeclaration(csWriter, moduleName, libraryPath);
-        }
+        AsyncStreamEmitter.EmitInfrastructure(csWriter, swiftWriter, moduleName, libraryPath, parentTypeName, emissionContext);
 
         // Emit the element callback; the end and error callbacks are the runtime's own.
         csWriter.WriteLine();
