@@ -1,0 +1,7 @@
+<swifttypedatabase version="1.0" moduleName="FirebaseCore" modulePath="FirebaseCore">
+  <entities>
+    <entity managedNameSpace="Firebase.Core" managedTypeName="App">
+      <typedeclaration module="FirebaseCore" name="FirebaseApp" mangledName="" frozen="false" requiresMemoryManagement="true" objcBridged="true" kind="class" />
+    </entity>
+  </entities>
+</swifttypedatabase>

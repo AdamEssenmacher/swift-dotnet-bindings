@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(ProbePlatform)' == 'ios'">net11.0-ios27.3</TargetFramework>
+    <TargetFramework Condition="'$(ProbePlatform)' == 'macos'">net11.0-macos27.3</TargetFramework>
+    <RuntimeIdentifier Condition="'$(ProbePlatform)' == 'ios'">iossimulator-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(ProbePlatform)' == 'macos'">osx-arm64</RuntimeIdentifier>
+    <SupportedOSPlatformVersion Condition="'$(ProbePlatform)' == 'ios'">16.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="'$(ProbePlatform)' == 'macos'">14.0</SupportedOSPlatformVersion>
+    <ApplicationId>org.example.bindingprobe20261230</ApplicationId>
+    <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="AdamE.Firebase.iOS.Core" Version="13.3.0" />
+    <PackageReference Include="AdamE.Firebase.iOS.AppCheck" Version="13.3.0" />
+    <PackageReference Include="SwiftBindings.Runtime" Version="11.1.4" />
+    <PackageReference Include="SwiftBindings.Apple" Version="27.2.2" />
+    <NativeReference Include="*.a" Kind="Static" ForceLoad="true" />
+  </ItemGroup>
+</Project>
