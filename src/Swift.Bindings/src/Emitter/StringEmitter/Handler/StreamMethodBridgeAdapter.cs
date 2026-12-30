@@ -12,7 +12,7 @@ internal sealed class StreamMethodBridgeAdapter : IMethodBridgeEmitter
         var env = context.MethodEnv;
         var method = env.MethodDecl;
         if (context.ParentDecl is not ClassDecl parent || context.EmissionContext is not { } emission ||
-            parent.IsGeneric || parent.IsActor || parent.IsCustomActorIsolated || parent.IsMainActorIsolated ||
+            HasGenericOwner(parent) || parent.IsActor || parent.IsCustomActorIsolated || parent.IsMainActorIsolated ||
             method.IsConstructor || method.IsAsync || method.IsGeneric || method.IsActorIsolated ||
             method.HasVariadicParameter || method.IsConsuming || method.CSSignature.Count == 0 ||
             method.CSSignature[0].SwiftTypeSpec is not NamedTypeSpec { Name:
@@ -46,18 +46,20 @@ internal sealed class StreamMethodBridgeAdapter : IMethodBridgeEmitter
         }
 
         // Only lift arguments whose values can be owned by the lazy Swift factory.
-        // Copy each managed list into a Swift array when its enumeration opens.
+        // Copy each managed sequence into a Swift array when its enumeration opens.
         foreach (var arg in method.CSSignature.Skip(1))
         {
-            if (arg.IsInOut || arg.SwiftTypeSpec is not NamedTypeSpec type)
+            if (arg.IsInOut || arg.IsGeneric || arg.SwiftTypeSpec is not NamedTypeSpec type)
                 return null;
             var name = NameProvider.GetCSharpParameterName(arg);
             var id = $"arg{parameters.Count}";
             var label = CdeclParamMapper.BuildSwiftCallArgLabel(arg);
             swiftCall.Add(label + id);
-            if (type.Name is "Swift.Int" or "Swift.Int32")
+            if (type.Name.StartsWith("Swift.", StringComparison.Ordinal) &&
+                CdeclParamMapper.IsBlittablePrimitiveSwiftType(type.Name) &&
+                env.TypeDatabase.TryGetTypeRecord(type, out var primitive))
             {
-                var scalar = type.Name == "Swift.Int" ? "nint" : "int";
+                var scalar = primitive.CSharpTypeName.FullyQualifiedName;
                 parameters.Add($"{scalar} {name}");
                 nativeParameters.Add($"{scalar} {id}");
                 nativeCall.Add(name);
@@ -77,7 +79,7 @@ internal sealed class StreamMethodBridgeAdapter : IMethodBridgeEmitter
                 env.TypeDatabase.TryGetTypeRecord(element, out var record) && record.Kind == TypeRecordKind.Struct)
             {
                 var managed = "global::" + record.CSharpTypeName.FullyQualifiedName;
-                parameters.Add($"global::System.Collections.Generic.IReadOnlyList<{managed}> {name}");
+                parameters.Add($"global::System.Collections.Generic.IEnumerable<{managed}> {name}");
                 setup.Add($"using var __{id} = global::Swift.SwiftArray<{managed}>.FromEnumerable({name});");
                 swiftType = $"[{element.Name}]";
             }
@@ -92,25 +94,22 @@ internal sealed class StreamMethodBridgeAdapter : IMethodBridgeEmitter
         AsyncStreamEmitter.EmitInfrastructure(cs, swift, module, library, owner, emission);
         AsyncStreamEmitter.EmitElementCallback(cs, stream, streams, symbol);
         var modifier = isStatic ? "static " : "";
-        var keepAlive = isStatic ? "" : LiveHandleExpressions.ArgumentKeepAlive("this");
+        setup.Add($"var __box = PInvoke_{symbol}({string.Join(", ", nativeCall)});");
+        if (!isStatic)
+            setup.Add(LiveHandleExpressions.ArgumentKeepAlive("this"));
+        setup.Add("return __box;");
+        var openLambda = "() => {\n    " + string.Join("\n    ", setup) + "\n}";
         cs.WriteLines($$"""
             [global::System.Runtime.InteropServices.LibraryImport("{{library}}", EntryPoint = "{{symbol}}")]
             private static unsafe partial IntPtr PInvoke_{{symbol}}({{string.Join(", ", nativeParameters)}});
 
             public {{modifier}}unsafe IAsyncEnumerable<{{streams.GetCSharpElementType(stream)}}> {{env.CSharpMethodName}}({{string.Join(", ", parameters)}})
             {
-                return new global::Swift.SwiftPullAsyncStream<{{streams.GetCSharpInternalChannelElementType(stream)}}>(
-                    () => {
-                        {{string.Join("\n", setup)}}
-                        var __box = PInvoke_{{symbol}}({{string.Join(", ", nativeCall)}});
-                        {{keepAlive}}
-                        return __box;
-                    },
-                    static (__box, __key, __ctx) => SBW_StreamPullNext(__box, &{{symbol}}_OnElement, global::Swift.SwiftPullAsyncStream.EndCallback, global::Swift.SwiftPullAsyncStream.ErrorCallback, __key, __ctx),
-                    static __key => SBW_CancelTask(__key),
-                    static __key => SBW_UnregisterTask(__key));
-            }
             """);
+        cs.Indent++;
+        AsyncStreamEmitter.EmitPullReturn(cs, streams.GetCSharpInternalChannelElementType(stream), openLambda, symbol);
+        cs.Indent--;
+        cs.WriteLine("}");
 
         WrapperEmitterHelpers.EmitSwiftAvailability(swift, WrapperEmitterHelpers.MergeAvailability(method.AvailabilityAnnotations, parent));
         var access = isStatic ? owner : "instance";
@@ -118,10 +117,19 @@ internal sealed class StreamMethodBridgeAdapter : IMethodBridgeEmitter
         swift.WriteLines($$"""
             @_cdecl("{{symbol}}")
             public func {{symbol}}({{string.Join(", ", swiftParameters)}}) -> Swift.UnsafeMutableRawPointer {
-                {{string.Join("\n", copies)}}
+                {{string.Join("\n    ", copies)}}
                 return _sbwOpenStreamPull { {{prefix}}{{access}}.{{NameProvider.EscapeSwiftKeyword(method.GetSwiftName())}}({{string.Join(", ", swiftCall)}}) }
             }
             """);
         return new BridgeEmitResult("StreamMethod", "Open a fresh Swift iterator for each enumeration.");
+    }
+
+    // Neither LibraryImport nor UnmanagedCallersOnly can live inside a generic type.
+    private static bool HasGenericOwner(TypeDecl owner)
+    {
+        for (TypeDecl? type = owner; type != null; type = type.ParentDecl as TypeDecl)
+            if (type.IsGeneric)
+                return true;
+        return false;
     }
 }

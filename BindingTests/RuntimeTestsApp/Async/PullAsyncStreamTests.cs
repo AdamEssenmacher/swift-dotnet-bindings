@@ -8,8 +8,8 @@ using SwiftBindingsTestLib;
 namespace RuntimeTestsApp.Async;
 
 /// <summary>
-/// Stream properties enumerate by pulling. The getter reaches nothing in Swift, each enumeration
-/// reads the property afresh, each <c>MoveNextAsync</c> asks Swift for one element, and a slow
+/// Stream properties and methods enumerate by pulling. The getter reaches nothing in Swift, each enumeration
+/// opens a fresh Swift sequence, each <c>MoveNextAsync</c> asks Swift for one element, and a slow
 /// consumer leaves buffering to the Swift sequence's own policy instead of a managed channel.
 /// </summary>
 public class PullAsyncStreamTests : TestBase
@@ -24,16 +24,40 @@ public class PullAsyncStreamTests : TestBase
         var sequence = source.Values([first, second]);
         for (var pass = 0; pass < 2; pass++)
         {
-            var values = new List<int>();
-            await foreach (var item in sequence)
-                values.Add(item);
+            var values = await Collect(sequence);
             AssertEqual("17,28", string.Join(",", values), "each enumeration reads the full array");
         }
 
-        var lengths = new List<int>();
-        await foreach (var length in PullStreamSource.Lengths("é", 3))
-            lengths.Add(length);
-        AssertEqual("5", string.Join(",", lengths), "UTF-8 length plus the integer argument");
+        var lengths = await Collect(PullStreamSource.Lengths("é", 3, 2.5));
+        AssertEqual("8", string.Join(",", lengths), "scaled UTF-8 length plus the integer argument");
+    }
+
+    public async Task TestStreamMethodChecksReceiverOnFirstRead()
+    {
+        var source = new PullStreamSource();
+        var sequence = source.GetWaiting();
+        source.Dispose();
+        await using var iterator = sequence.GetAsyncEnumerator();
+        try
+        {
+            await WithTimeout(iterator.MoveNextAsync().AsTask(), DefaultAsyncTimeout);
+            throw new AssertionException("a disposed receiver must not reach Swift");
+        }
+        catch (ObjectDisposedException) { }
+    }
+
+    public async Task TestStreamMethodCopiesArgumentsBeforeSuspending()
+    {
+        using var source = new PullStreamSource();
+        using var first = new StreamInput(17);
+        using var second = new StreamInput(28);
+        await using var iterator = source.Values([first, second]).GetAsyncEnumerator();
+        AssertTrue(await iterator.MoveNextAsync(), "first element arrived");
+        second.Dispose();
+        source.Dispose();
+        AssertTrue(await iterator.MoveNextAsync(), "open iterator owns its Swift values");
+        AssertEqual(28, iterator.Current, "second value survived managed disposal");
+        AssertFalse(await iterator.MoveNextAsync(), "stream finished");
     }
 
     public async Task TestStreamMethodFactoryAndIteratorErrors()
@@ -147,7 +171,7 @@ public class PullAsyncStreamTests : TestBase
 
         AssertEqual("1,2,3", string.Join(",", first), "first enumeration");
         AssertEqual("1,2,3", string.Join(",", second), "second enumeration of the same value");
-        AssertEqual(2, source.Reads, "each enumeration reads the property afresh");
+        AssertEqual(2, source.Reads, "each enumeration opens a fresh Swift sequence");
     }
 
     /// <summary>

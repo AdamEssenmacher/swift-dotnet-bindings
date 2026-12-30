@@ -186,6 +186,78 @@ public class BridgeDispatchTableTests
 
     // ─── Helpers ──────────────────────────────────────────────────────
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StreamMethod_OnlyConsumesTheFailureExistential(bool throwing)
+    {
+        var context = CreateStreamContext(throwing, out var cs, out var swift);
+        var result = new StreamMethodBridgeAdapter().TryEmit(context);
+
+        Assert.Equal("StreamMethod", result?.BridgeName);
+        Assert.Contains("IAsyncEnumerable<nint>", cs.ToString());
+        Assert.Contains("global::System.GC.KeepAlive(this)", cs.ToString());
+        Assert.Contains(throwing ? "_sbwOpenStreamPull { try instance.testMethod(" :
+            "_sbwOpenStreamPull { instance.testMethod(", swift.ToString());
+    }
+
+    [Fact]
+    public void StreamMethod_ArrayUsesTheEnumerableParameterRecordedForTheSwiftDeclaration()
+    {
+        var context = CreateStreamContext(true, out var cs, out var swift);
+        var method = context.MethodEnv.MethodDecl;
+        var array = new NamedTypeSpec("Swift.Array", new TypeSpec[] { new NamedTypeSpec("TestModule.Input") });
+        method.CSSignature.Add(CreateArgument("inputs", array, method.ModuleDecl!));
+
+        Assert.NotNull(new StreamMethodBridgeAdapter().TryEmit(context));
+        Assert.Contains("IEnumerable<global::TestModule.Input> inputs", cs.ToString());
+        Assert.Contains("SwiftArray<global::TestModule.Input>.FromEnumerable(inputs)", cs.ToString());
+        Assert.Contains("assumingMemoryBound(to: [TestModule.Input].self).pointee", swift.ToString());
+    }
+
+    [Theory]
+    [InlineData("async")]
+    [InlineData("inout")]
+    [InlineData("unknown")]
+    [InlineData("actor")]
+    public void StreamMethod_UnsupportedShapeLeavesBothWritersUntouched(string shape)
+    {
+        var context = CreateStreamContext(true, out var cs, out var swift);
+        var method = context.MethodEnv.MethodDecl;
+        method.IsAsync = shape == "async";
+        method.IsActorIsolated = shape == "actor";
+        var argument = CreateArgument("value",
+            new NamedTypeSpec(shape == "unknown" ? "TestModule.Unknown" : "Swift.Int"), method.ModuleDecl!);
+        argument.IsInOut = shape == "inout";
+        method.CSSignature.Add(argument);
+
+        Assert.Null(new StreamMethodBridgeAdapter().TryEmit(context));
+        Assert.Empty(cs.ToString());
+        Assert.Empty(swift.ToString());
+    }
+
+    private static BridgeEmitterContext CreateStreamContext(bool throwing, out StringWriter cs, out StringWriter swift)
+    {
+        var context = CreateMinimalContext(hasExistentialArg: throwing);
+        var method = context.MethodEnv.MethodDecl;
+        method.Throws = throwing;
+        var element = new NamedTypeSpec("Swift.Int");
+        var stream = throwing
+            ? new NamedTypeSpec(AsyncStreamHandler.AsyncThrowingStreamTypeName,
+                new TypeSpec[] { element, new NamedTypeSpec("Swift.Error") })
+            : new NamedTypeSpec(AsyncStreamHandler.AsyncStreamTypeName, new TypeSpec[] { element });
+        method.CSSignature.Add(CreateArgument("", stream, method.ModuleDecl!));
+        cs = new StringWriter();
+        swift = new StringWriter();
+        return context with
+        {
+            CsWriter = new CSharpWriter(cs),
+            SwiftWriter = new SwiftWriter(swift),
+            MethodEnv = new MethodEnvironment(method, CreateTypeDatabaseWithOptional()),
+            EmissionContext = ModuleEmissionContext.CreateImplicitFallback()
+        };
+    }
+
     private static BridgeEmitterContext CreateMinimalContext(
         bool hasExistentialArg = false,
         string? firstExistentialType = null)
@@ -359,6 +431,15 @@ public class BridgeDispatchTableTests
         typeDatabase.AddModuleDatabase(swiftModule);
 
         var module = new ModuleTypeDatabase("TestModule", "/tmp/TestModule.dylib");
+        var input = SwiftTypeName.FromModuleQualifiedName("TestModule.Input");
+        module.RegisterType(input, new TypeRecord
+        {
+            CSharpTypeName = CSharpTypeName.FromNamespaceAndName("TestModule", "Input"),
+            SwiftTypeName = input,
+            MetadataAccessor = "$s10TestModule5InputVMa",
+            Flags = TypeRecordFlags.None,
+            Kind = TypeRecordKind.Struct
+        });
         typeDatabase.AddModuleDatabase(module);
 
         return typeDatabase;

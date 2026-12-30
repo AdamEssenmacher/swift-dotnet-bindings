@@ -149,9 +149,9 @@ extension PullStreamSource {
         }
     }
 
-    public static func lengths(text: String, offset: Int32) -> AsyncStream<Int32> {
+    public static func lengths(text: String, offset: Int32, scale: Double) -> AsyncStream<Int32> {
         AsyncStream { continuation in
-            continuation.yield(Int32(text.utf8.count) + offset)
+            continuation.yield(Int32(Double(text.utf8.count) * scale) + offset)
             continuation.finish()
         }
     }

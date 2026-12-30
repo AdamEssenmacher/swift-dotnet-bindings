@@ -13,26 +13,27 @@ using Swift.Runtime.InteropServices;
 namespace Swift;
 
 /// <summary>
-/// A Swift <c>AsyncSequence</c> property (an <c>AsyncStream</c> or <c>AsyncThrowingStream</c>)
+/// A Swift <c>AsyncSequence</c> returned by a property or method,
 /// enumerated by pulling: each <see cref="IAsyncEnumerator{T}.MoveNextAsync"/> asks Swift for one
 /// element and nothing more.
 /// </summary>
 /// <remarks>
-/// <para>Nothing happens until enumeration starts. Reading the property allocates only this object;
-/// the first <c>MoveNextAsync</c> of an enumerator opens a Swift iterator over a fresh read of the
-/// property, and disposing the enumerator releases it. A property read and never enumerated holds
-/// no native state and starts nothing in Swift, and each enumeration is independent.</para>
+/// <para>The first <c>MoveNextAsync</c> of each enumeration opens a Swift iterator.
+/// This reads the property or calls the Swift factory again. Keep the receiver and any
+/// argument wrappers alive and undisposed until that first pull. Sequence arguments are
+/// enumerated at that point, so repeated enumeration needs repeatable inputs. A factory
+/// error surfaces on the first pull. Disposing the enumerator releases the iterator.</para>
 ///
 /// <para>Swift keeps the elements a slow consumer has not asked for yet, under the sequence's own
 /// buffering policy: an <c>AsyncStream</c> built with <c>bufferingNewest(1)</c> holds one. The
 /// managed side buffers nothing.</para>
 ///
-/// <para>The enumerators of one property read take their steps one at a time. A stored stream
+/// <para>The enumerators of one managed stream take their steps one at a time. A stored stream
 /// property hands every read the same Swift sequence, and Swift traps when two tasks wait in
 /// <c>next()</c> on one stream at once. Nothing on the managed side can tell a stored sequence from
-/// a fresh one, so the rule holds for every read: an enumerator waiting on a sequence that does not
-/// produce holds up the others of its read until it is cancelled or disposed. Read the property
-/// once per enumeration to enumerate independent sequences concurrently.</para>
+/// a fresh one. A pending step therefore blocks the other enumerators of that managed stream
+/// until the step completes or is cancelled. To enumerate independent sequences concurrently,
+/// read the property or call the factory separately for each sequence.</para>
 ///
 /// <para>Each step is one Swift task that runs exactly one terminal callback — an element, the end
 /// of the sequence, or the error it threw — and the callback frees the step's <see cref="GCHandle"/>.
@@ -67,9 +68,9 @@ public sealed class SwiftPullAsyncStream<TElement> : IAsyncEnumerable<TElement>
     private readonly SemaphoreSlim _stepGate = new(1, 1);
 
     /// <summary>
-    /// Creates the stream. Called by generated property getters; nothing crosses into Swift here.
+    /// Creates the managed stream without invoking Swift.
     /// </summary>
-    /// <param name="open">Opens a Swift iterator over a fresh read of the property.</param>
+    /// <param name="open">Opens a Swift iterator for this enumeration.</param>
     /// <param name="next">Starts one pull step.</param>
     /// <param name="cancel">Cancels the Swift task registered under a cancel key.</param>
     /// <param name="unregister">

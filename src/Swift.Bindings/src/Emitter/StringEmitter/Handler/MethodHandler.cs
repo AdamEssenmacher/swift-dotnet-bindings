@@ -1196,7 +1196,7 @@ namespace BindingsGeneration
         /// <summary>
         /// Bridge dispatch table — ordered sequence of bridge adapters tried before Section C (normal emission).
         /// Ordering invariants:
-        /// 1. ExistentialBypass FIRST — existential-blocked methods must be handled/skipped before other bridges
+        /// 1. StreamMethod consumes the failure type in Swift. ExistentialBypass guards all subsequent bridges.
         /// 2. ProtocolExtensionClosureBridge before MethodClosureBridge
         /// 3. OptionalClosureBypass LAST — narrowest scope
         /// </summary>

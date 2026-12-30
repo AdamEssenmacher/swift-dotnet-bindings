@@ -4,15 +4,15 @@
 namespace BindingsGeneration;
 
 /// <summary>
-/// Emits Swift <c>AsyncSequence</c> properties (<c>AsyncStream</c>, <c>AsyncThrowingStream</c> and
+/// Emits Swift stream factories and <c>AsyncSequence</c> properties (<c>AsyncStream</c>, <c>AsyncThrowingStream</c> and
 /// the other sequences <see cref="AsyncStreamHandler"/> admits) as <c>IAsyncEnumerable&lt;T&gt;</c>
 /// that pull one element per <c>MoveNextAsync</c>.
 /// </summary>
 /// <remarks>
-/// <para>The property getter crosses into nothing: it returns a
-/// <c>Swift.SwiftPullAsyncStream&lt;T&gt;</c> that holds the calls below. Each enumeration opens a
-/// Swift iterator over a fresh read of the property through the per-property open wrapper
-/// (<see cref="EmitSwiftWrapper"/>), and each <c>MoveNextAsync</c> runs one step through the
+/// <para>Generated properties and methods return a <c>Swift.SwiftPullAsyncStream&lt;T&gt;</c>.
+/// Each enumeration opens a Swift iterator on its first pull. The open wrapper either reads
+/// the property (<see cref="EmitSwiftWrapper"/>) or invokes the factory with its captured
+/// arguments (<see cref="StreamMethodBridgeAdapter"/>). Each <c>MoveNextAsync</c> runs through the
 /// module's shared pull wrapper (<see cref="EmitPullInfrastructureIfNeeded"/>). Swift keeps what a
 /// slow consumer has not asked for under the sequence's own buffering policy.</para>
 ///
@@ -68,7 +68,7 @@ public static class AsyncStreamEmitter
     public static string GetPullNextSymbolName(string moduleName) => $"SBW_StreamPullNext_{moduleName}";
 
     /// <summary>
-    /// Emits, once per module, the Swift iterator box every stream property's open wrapper returns
+    /// Emits, once per module, the Swift iterator box each stream's open wrapper returns
     /// and the <c>@_cdecl</c> step wrapper that pulls one element from it.
     /// </summary>
     /// <remarks>
@@ -87,7 +87,7 @@ public static class AsyncStreamEmitter
 
         var task = SwiftConcurrencyNames.Task;
         swiftWriter.WriteLines($$"""
-            // Pull-based enumeration of AsyncSequence properties: one element per managed MoveNextAsync.
+            // Pull-based enumeration of Swift sequences: one element per managed MoveNextAsync.
             private class _SBWStreamPull: @unchecked Swift.Sendable {
                 func next(_ deliver: (Swift.UnsafeRawPointer) -> Swift.Void) async throws -> Swift.Bool {
                     Swift.fatalError("abstract")
@@ -159,11 +159,11 @@ public static class AsyncStreamEmitter
     }
 
     /// <summary>
-    /// Emits the per-property <c>[UnmanagedCallersOnly]</c> element callback. It completes the step
+    /// Emits the per-member <c>[UnmanagedCallersOnly]</c> element callback. It completes the step
     /// its context names with a copy of the element Swift lent for the call.
     /// </summary>
     /// <remarks>
-    /// Callbacks cannot be generic, so each property carries one bound to its element type; the end
+    /// Callbacks cannot be generic, so each member carries one bound to its element type; the end
     /// and error callbacks carry no element and are the runtime's own.
     /// <c>SwiftPullAsyncStream&lt;T&gt;.DeliverElement</c> completes the step with any marshalling
     /// failure rather than throwing; the FailFast guard only keeps a defect from unwinding into Swift.
@@ -324,14 +324,26 @@ public static class AsyncStreamEmitter
                 {
                     unsafe
                     {
-                        return new global::Swift.SwiftPullAsyncStream<{{channelElementType}}>(
-                            {{openLambda}},
-                            static (__box, __cancelKey, __context) => {{PullNextPInvokeName}}(__box, &{{callbackName}}_OnElement, global::Swift.SwiftPullAsyncStream.EndCallback, global::Swift.SwiftPullAsyncStream.ErrorCallback, __cancelKey, __context),
-                            static __k => SBW_CancelTask(__k),
-                            static __k => SBW_UnregisterTask(__k));
+            """);
+        csWriter.Indent += 3;
+        EmitPullReturn(csWriter, channelElementType, openLambda, callbackName);
+        csWriter.Indent -= 3;
+        csWriter.WriteLines("""
                     }
                 }
             }
+            """);
+    }
+
+    // Both entry points share the same step ABI and cancellation lifecycle.
+    internal static void EmitPullReturn(CSharpWriter csWriter, string channelElementType, string openLambda, string callbackName)
+    {
+        csWriter.WriteLines($$"""
+            return new global::Swift.SwiftPullAsyncStream<{{channelElementType}}>(
+                {{openLambda.Replace("\n", "\n    ")}},
+                static (__box, __cancelKey, __context) => {{PullNextPInvokeName}}(__box, &{{callbackName}}_OnElement, global::Swift.SwiftPullAsyncStream.EndCallback, global::Swift.SwiftPullAsyncStream.ErrorCallback, __cancelKey, __context),
+                static __k => SBW_CancelTask(__k),
+                static __k => SBW_UnregisterTask(__k));
             """);
     }
 }
